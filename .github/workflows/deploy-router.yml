@@ -14,7 +14,7 @@ env:
 
 jobs:
   deploy-router:
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     permissions:
       id-token: write   # request the OIDC token for AWS role assumption
       contents: read
