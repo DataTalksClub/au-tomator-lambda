@@ -83,6 +83,32 @@ class TestModAudit(unittest.TestCase):
             'https://mod.dtcdev.click/api/v1/delete-receipts',
         ])
 
+    @patch.object(slack, 'get_message_content')
+    @patch.object(deletion_audit, '_post')
+    @patch.object(slack.requests, 'post')
+    def test_ban_target_marks_only_that_authors_archive(self, delete, audit, get_message):
+        delete.return_value = Mock(json=lambda: {'ok': True})
+        for author, moderator, expected in (
+            ('UTARGET01', 'UADMIN000', {'ban_target_slack_user_id': 'UTARGET01'}),
+            ('UREPLY001', 'UADMIN000', None),
+            ('UTARGET01', None, None),
+        ):
+            with self.subTest(author=author, moderator=moderator):
+                audit.reset_mock()
+                get_message.return_value = {**self.record, 'user': author}
+                context = slack.deletion_context.set({
+                    'reaction': 'ban-user', 'user': moderator,
+                    'ban_target_slack_user_id': 'UTARGET01',
+                })
+                try:
+                    slack.remove_message('C1', '123.456')
+                finally:
+                    slack.deletion_context.reset(context)
+                path, payload = audit.call_args_list[0].args
+                self.assertEqual(path, '/api/v1/deleted-messages')
+                self.assertEqual(payload.get('moderation'), expected)
+                self.assertEqual(payload['user'], author)
+
     @patch.object(slack, 'alert_deletion_audit')
     @patch.object(slack, 'get_message_content')
     @patch.object(deletion_audit.requests, 'post')

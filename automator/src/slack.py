@@ -347,6 +347,9 @@ def remove_message(channel, ts, thread_ts=None):
         'reaction': context.get('reaction'),
         'message': message,
     }
+    ban_target = context.get('ban_target_slack_user_id')
+    if ban_target and context.get('user') and ban_target == record['user']:
+        record['moderation'] = {'ban_target_slack_user_id': ban_target}
     # Serialization/logging errors deliberately prevent chat.delete.
     try:
         logger.info(json.dumps(record, ensure_ascii=True))

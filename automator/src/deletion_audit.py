@@ -47,6 +47,8 @@ def persist(record, alert):
         'reason': 'moderator reaction',
         'deleted_at': record['timestamp'],
     })
+    if 'moderation' in record:
+        payload['moderation'] = record['moderation']
     for attempt in (1, 2):
         try:
             _post('/api/v1/deleted-messages', payload, committed=True)

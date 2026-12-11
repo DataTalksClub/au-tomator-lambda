@@ -731,6 +731,17 @@ def handle_ban_user(event, reaction_config):
         logger.info(f"Ban: refusing to act on admin {target_user_id}")
         return
 
+    archive_context = slack.deletion_context.get() or {}
+    context_token = slack.deletion_context.set({
+        **archive_context, 'ban_target_slack_user_id': target_user_id,
+    })
+    try:
+        _clean_up_banned_member(channel, ts, moderator, message_details, target_user_id, reaction_config)
+    finally:
+        slack.deletion_context.reset(context_token)
+
+
+def _clean_up_banned_member(channel, ts, moderator, message_details, target_user_id, reaction_config):
     try:
         user_info = slack.get_user_info(target_user_id) or {}
     except Exception as exc:
