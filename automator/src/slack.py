@@ -108,10 +108,10 @@ def _candidate_tokens():
 
 def _conversations_get(method, params):
     url = f'https://slack.com/api/{method}'
+    # Bot first: in production only the bot token has channels:read and
+    # channels:history; the user token (search:read, chat:write) gets
+    # missing_scope, which once made every ban's history sweep fail.
     tokens = _candidate_tokens()
-    if method == 'conversations.list' and USER_SLACK_TOKEN:
-        # The bot's successful list can omit channels the admin can moderate.
-        tokens = [USER_SLACK_TOKEN]
     last_json = {}
     for idx, token in enumerate(tokens):
         headers = {'Authorization': f'Bearer {token}'}
@@ -154,16 +154,23 @@ def _conversation_messages(method, params):
     return _conversation_items(method, 'messages', params)
 
 
-def recent_user_messages(user_id, oldest, gaps=None):
+def recent_user_messages(user_id, oldest, gaps=None, coverage=None):
     """Supplement indexed search with public history and recently active threads.
 
     A failure reading one channel or thread is recorded in ``gaps`` (or raised
     when no list is given) without abandoning the rest of the sweep.
+    Channels the token is not a member of cannot be read (not_in_channel), so
+    they are left to search and counted in ``coverage`` instead of being
+    requested one by one.
     """
     channels = _conversation_items('conversations.list', 'channels', {
         'types': 'public_channel', 'exclude_archived': True, 'limit': 200,
     })
-    for channel in channels:
+    readable = [c for c in channels if c.get('is_member', True)]
+    if coverage is not None:
+        coverage['history_channels'] = len(readable)
+        coverage['search_only_channels'] = len(channels) - len(readable)
+    for channel in readable:
         channel_id = channel['id']
         try:
             history = _conversation_messages('conversations.history', {

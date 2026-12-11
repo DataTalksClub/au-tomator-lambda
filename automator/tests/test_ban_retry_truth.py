@@ -131,7 +131,7 @@ class TestBanStatus(unittest.TestCase):
     def _discovery(self, api, search_error, channel_error):
         api.search_user_messages.side_effect = RuntimeError(search_error)
 
-        def scan(user, oldest, gaps):
+        def scan(user, oldest, gaps, coverage=None):
             gaps.append(f'history COTHER: {channel_error}')
             yield {'channel': {'id': 'CJOBS'}, 'ts': '101.000001'}
         api.recent_user_messages.side_effect = scan
@@ -179,6 +179,18 @@ class TestBanStatus(unittest.TestCase):
         self.assertIn('Ban cleanup INCOMPLETE — automatic retry scheduled', summary)
         self.assertNotIn('completed', summary)
 
+    def test_sweep_coverage_is_reported_without_downgrading_status(self):
+        api = self._api()
+        def sweep(user, oldest, gaps=None, coverage=None):
+            coverage.update(history_channels=34, search_only_channels=171)
+            return iter(())
+        api.recent_user_messages.side_effect = sweep
+        with patch.object(app, 'slack', api), patch.object(app, 'FAKE_DELETE', False):
+            app.run(ban_event())
+        summary = self._summary(api)
+        self.assertIn('Ban cleanup completed', summary)
+        self.assertIn('History sweep: 34 channels; 171 channels without the bot rely on search', summary)
+
     def test_real_template_has_one_status_header(self):
         self.assertIn('{status}', REAL_TEMPLATE)
         self.assertNotIn('Ban cleanup completed', REAL_TEMPLATE)
@@ -197,6 +209,39 @@ class TestSweepIsolation(unittest.TestCase):
             found = list(slack.recent_user_messages('US', 100, gaps=gaps))
         self.assertEqual([(m['channel']['id'], m['ts']) for m in found], [('CGOOD', '150')])
         self.assertEqual(gaps, ['history CBAD: conversations.history: not_in_channel'])
+
+    def test_channel_list_uses_the_token_that_has_channels_read(self):
+        # Dec 11 08:15 CET: the list was pinned to the user token, which has only
+        # search:read/chat:write, so every ban's sweep failed with missing_scope.
+        def get(url, params=None, headers=None):
+            resp = MagicMock()
+            if headers['Authorization'] == 'Bearer xoxb-bot':
+                resp.json.return_value = {'ok': True, 'channels': [{'id': 'CGEN', 'is_member': True}]}
+            else:
+                resp.json.return_value = {'ok': False, 'error': 'missing_scope'}
+            return resp
+        with patch.object(slack, 'SLACK_TOKEN', 'xoxb-bot'), \
+                patch.object(slack, 'USER_SLACK_TOKEN', 'xoxp-user'), \
+                patch.object(slack.requests, 'get', side_effect=get):
+            data = slack._conversations_get('conversations.list', {'types': 'public_channel'})
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['channels'][0]['id'], 'CGEN')
+
+    def test_channels_without_the_bot_are_left_to_search_not_gaps(self):
+        requested = []
+        def get(method, params):
+            if method == 'conversations.list':
+                return {'ok': True, 'channels': [
+                    {'id': 'CGEN', 'is_member': True}, {'id': 'COUT', 'is_member': False}]}
+            requested.append(params['channel'])
+            return {'ok': True, 'messages': [{'user': 'US', 'ts': '150'}]}
+        gaps, coverage = [], {}
+        with patch.object(slack, '_conversations_get', side_effect=get):
+            found = list(slack.recent_user_messages('US', 100, gaps=gaps, coverage=coverage))
+        self.assertEqual([(m['channel']['id'], m['ts']) for m in found], [('CGEN', '150')])
+        self.assertEqual(requested, ['CGEN'])
+        self.assertEqual(gaps, [])
+        self.assertEqual(coverage, {'history_channels': 1, 'search_only_channels': 1})
 
     def test_short_reason_never_leaks_urls(self):
         err = RuntimeError('boom https://slack.com/api/search.messages?query=from:secret')

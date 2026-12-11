@@ -796,13 +796,16 @@ def _clean_up_banned_member(channel, ts, moderator, message_details, target_user
     parent_deleted = 0
     replies_deleted = 0
     already_absent = 0
+    coverage = {}
 
     def all_matches():
         # Remove the reacted and indexed messages first; history scans can take
         # longer, so they must not delay the initial cleanup.
         yield from matches
         try:
-            yield from slack.recent_user_messages(target_user_id, cutoff_ts, gaps=gaps)
+            yield from slack.recent_user_messages(
+                target_user_id, cutoff_ts, gaps=gaps, coverage=coverage,
+            )
         except Exception as exc:
             gaps.append(f'history: {short_reason(exc)}')
             logger.warning(f'Ban: recent history scan failed: {short_reason(exc)}')
@@ -890,6 +893,11 @@ def _clean_up_banned_member(channel, ts, moderator, message_details, target_user
         )
         if details:
             summary += '\n*Not covered:*\n' + details
+        if coverage.get('search_only_channels'):
+            summary += (
+                f"\n_History sweep: {coverage['history_channels']} channels; "
+                f"{coverage['search_only_channels']} channels without the bot rely on search._"
+            )
         blocks = _build_admin_summary_blocks(summary, target_user_id, admin_url)
         slack.send_dm_blocks(moderator, summary, blocks)
         slack.send_dm(moderator, target_user_id)
@@ -898,7 +906,7 @@ def _clean_up_banned_member(channel, ts, moderator, message_details, target_user
         f'BAN_CLEANUP_RESULT user={target_user_id} deleted={parent_deleted} '
         f'replies={replies_deleted} already_absent={already_absent} '
         f'failures={len(failures)} retryable={len(retryable)} gaps={len(gaps)} '
-        + json.dumps({'failures': failures, 'gaps': gaps})
+        + json.dumps({'failures': failures, 'gaps': gaps, 'coverage': coverage})
     )
     if retryable:
         raise RuntimeError('Ban cleanup incomplete: ' + ', '.join(retryable))
