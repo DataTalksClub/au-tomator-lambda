@@ -960,16 +960,16 @@ class TestBanUser(unittest.TestCase):
             'reaction': 'ban-user',
         }
         with patch('automator_lambda_function.FAKE_DELETE', False):
-            with self.assertRaisesRegex(RuntimeError, 'Ban cleanup incomplete'):
-                lambda_function.handle_ban_user(event, self._base_reaction_config())
+            # A permission error cannot be fixed by an async retry: report it, don't retry.
+            lambda_function.handle_ban_user(event, self._base_reaction_config())
 
         mock_slack.remove_message.assert_called_once_with(
             'C_AAA', '1234567890.000100'
         )
-        self.assertIn(
-            'Deleted: 0 parents, 0 replies',
-            mock_slack.send_dm_blocks.call_args.args[1],
-        )
+        summary = mock_slack.send_dm_blocks.call_args.args[1]
+        self.assertIn('Deleted: 0 parents, 0 replies', summary)
+        self.assertIn('INCOMPLETE — manual check needed', summary)
+        self.assertIn('cant_delete_message', summary)
 
     def test_ban_reaction_config_loaded(self):
         reaction_config = lambda_function.reaction_configs.get('ban-user')

@@ -10,6 +10,7 @@ import yaml
 import util
 import groqu
 import slack
+from slack import MessageAlreadyAbsent, is_permanent_error, short_reason
 import cmp_context
 from logs import logger
 
@@ -578,33 +579,44 @@ def handle_repost_to_thread_and_delete(event, reaction_config):
     logger.info(f"Deleted original message from channel {channel} (kept in thread)")
 
 
-def _delete_message(channel, ts, thread_ts=None):
+DELETED, ABSENT, FAILED = 'deleted', 'absent', 'failed'
+
+
+def _delete_outcome(channel, ts, thread_ts=None):
+    """Return (DELETED|ABSENT|FAILED, reason). ABSENT needs a successful read."""
     if FAKE_DELETE:
         logger.info(f"FAKE_DELETE for {channel} {ts}")
-        return True
+        return DELETED, ''
 
     try:
         if thread_ts and thread_ts != ts:
             response = slack.remove_message(channel, ts, thread_ts=thread_ts)
         else:
             response = slack.remove_message(channel, ts)
+    except MessageAlreadyAbsent:
+        logger.info(f'Already absent: {channel} {ts}')
+        return ABSENT, ''
     except Exception as exc:
         logger.warning(f"delete raised for {channel} {ts}: {exc}")
         try:
             if slack.is_message_absent(channel, ts, thread_ts=thread_ts) is True:
                 logger.info(f'Already absent: {channel} {ts}')
-                return True
+                return ABSENT, ''
         except Exception:
             pass
-        return False
+        return FAILED, short_reason(exc)
 
     if isinstance(response, dict) and not response.get('ok', False):
         logger.info(
             f"delete failed for {channel} {ts}: {response.get('error')}"
         )
-        return False
+        return FAILED, str(response.get('error') or 'unknown')
 
-    return True
+    return DELETED, ''
+
+
+def _delete_message(channel, ts, thread_ts=None):
+    return _delete_outcome(channel, ts, thread_ts=thread_ts)[0] != FAILED
 
 
 def _message_key(message):
@@ -641,7 +653,8 @@ def _format_reply_notification(template, reply_user, channel, reply_text):
 
 
 def _format_admin_summary(template, target_user_id, user_info, parent_deleted,
-                         replies_deleted, admin_url):
+                         replies_deleted, admin_url, status='completed',
+                         already_absent=0):
     profile = (user_info or {}).get('profile', {})
     updated_ts = (user_info or {}).get('updated')
     updated_str = datetime.utcfromtimestamp(updated_ts).strftime('%Y-%m-%d') if updated_ts else 'unknown'
@@ -656,8 +669,13 @@ def _format_admin_summary(template, target_user_id, user_info, parent_deleted,
         'deleted_count': parent_deleted,
         'thread_deleted_count': replies_deleted,
         'admin_url': admin_url,
+        'status': status,
+        'already_absent_count': already_absent,
     }
-    return template.format(**values)
+    rendered = template.format(**values)
+    if '{status}' not in template:
+        rendered = f'*Ban cleanup {status}*\n' + rendered
+    return rendered
 
 
 def _build_admin_summary_blocks(summary, target_user_id, admin_url):
@@ -727,7 +745,10 @@ def handle_ban_user(event, reaction_config):
     after_date = (datetime.utcnow() - timedelta(days=pad_days)).strftime('%Y-%m-%d')
     cutoff_ts = time.time() - lookback_hours * 3600
 
+    # failures: identified messages that may still be present.
+    # gaps: places discovery could not read, so the cleanup is not complete.
     failures = []
+    gaps = []
     search_matches = []
     if username or target_user_id:
         try:
@@ -743,8 +764,8 @@ def handle_ban_user(event, reaction_config):
                 f"(@{username}) since {after_date}"
             )
         except Exception as exc:
-            failures.append('search')
-            logger.warning(f"Ban: search_user_messages failed for {target_user_id}: {exc}")
+            gaps.append(f'search: {short_reason(exc)}')
+            logger.warning(f"Ban: search_user_messages failed for {target_user_id}: {short_reason(exc)}")
     else:
         logger.info(f"Ban: could not resolve user for {target_user_id}; deleting reacted message only")
 
@@ -763,16 +784,17 @@ def handle_ban_user(event, reaction_config):
     deleted = set()
     parent_deleted = 0
     replies_deleted = 0
+    already_absent = 0
 
     def all_matches():
         # Remove the reacted and indexed messages first; history scans can take
         # longer, so they must not delay the initial cleanup.
         yield from matches
         try:
-            yield from slack.recent_user_messages(target_user_id, cutoff_ts)
+            yield from slack.recent_user_messages(target_user_id, cutoff_ts, gaps=gaps)
         except Exception as exc:
-            failures.append('history')
-            logger.warning(f'Ban: recent history scan failed: {exc}')
+            gaps.append(f'history: {short_reason(exc)}')
+            logger.warning(f'Ban: recent history scan failed: {short_reason(exc)}')
 
     for msg in all_matches():
         msg_channel = (msg.get('channel') or {}).get('id')
@@ -789,8 +811,8 @@ def handle_ban_user(event, reaction_config):
             try:
                 replies = slack.get_thread_replies(msg_channel, msg_ts)
             except Exception as exc:
-                failures.append(f'thread:{msg_channel}:{msg_ts}')
-                logger.warning(f'Ban: thread read failed: {exc}')
+                failures.append(f'thread {msg_channel} {msg_ts}: {short_reason(exc)}')
+                logger.warning(f'Ban: thread read failed: {short_reason(exc)}')
                 continue
             thread_failed = False
             for reply in replies:
@@ -810,40 +832,65 @@ def handle_ban_user(event, reaction_config):
                     except Exception as exc:
                         logger.warning(f'Ban: reply notification failed: {exc}')
 
-                if _delete_message(msg_channel, reply_ts, thread_ts=msg_ts):
-                    deleted.add(key)
+                outcome, reason = _delete_outcome(msg_channel, reply_ts, thread_ts=msg_ts)
+                if outcome == FAILED:
+                    failures.append(f'delete {msg_channel} {reply_ts}: {reason}')
+                    thread_failed = True
+                    continue
+                deleted.add(key)
+                if outcome == DELETED:
                     replies_deleted += 1
                 else:
-                    failures.append(f'delete:{msg_channel}:{reply_ts}')
-                    thread_failed = True
+                    already_absent += 1
             if thread_failed:
                 continue  # Keep the root discoverable until every reply is removed.
 
         key = (msg_channel, msg_ts)
         if key in deleted:
             continue
-        if _delete_message(msg_channel, msg_ts, thread_ts=thread_ts):
-            deleted.add(key)
+        outcome, reason = _delete_outcome(msg_channel, msg_ts, thread_ts=thread_ts)
+        if outcome == FAILED:
+            failures.append(f'delete {msg_channel} {msg_ts}: {reason}')
+            continue
+        deleted.add(key)
+        if outcome == DELETED:
             parent_deleted += 1
         else:
-            failures.append(f'delete:{msg_channel}:{msg_ts}')
+            already_absent += 1
+
+    # Transient discovery or delete failures (429/5xx/network/unknown) keep the
+    # bounded Lambda async retry; known permission gaps cannot be fixed by one.
+    retryable = [f for f in failures + gaps if not is_permanent_error(f)]
+    if retryable:
+        status = 'INCOMPLETE — automatic retry scheduled'
+    elif failures or gaps:
+        status = 'INCOMPLETE — manual check needed'
+    else:
+        status = 'completed'
+    details = '\n'.join(f'• {item}' for item in (failures + gaps)[:10])
 
     admin_template = reaction_config.get('admin_message')
     if admin_template and moderator:
         admin_url = (config.get('workspace') or {}).get('admin_users_url', '')
         summary = _format_admin_summary(
             admin_template, target_user_id, user_info,
-            parent_deleted, replies_deleted, admin_url
+            parent_deleted, replies_deleted, admin_url,
+            status=status, already_absent=already_absent,
         )
-        if failures:
-            summary = '*Ban cleanup INCOMPLETE — retry required*\n' + summary
+        if details:
+            summary += '\n*Not covered:*\n' + details
         blocks = _build_admin_summary_blocks(summary, target_user_id, admin_url)
         slack.send_dm_blocks(moderator, summary, blocks)
         slack.send_dm(moderator, target_user_id)
 
-    logger.info(f'BAN_CLEANUP_RESULT user={target_user_id} deleted={parent_deleted} replies={replies_deleted} failures={len(failures)}')
-    if failures:
-        raise RuntimeError('Ban cleanup incomplete: ' + ', '.join(failures))
+    logger.info(
+        f'BAN_CLEANUP_RESULT user={target_user_id} deleted={parent_deleted} '
+        f'replies={replies_deleted} already_absent={already_absent} '
+        f'failures={len(failures)} retryable={len(retryable)} gaps={len(gaps)} '
+        + json.dumps({'failures': failures, 'gaps': gaps})
+    )
+    if retryable:
+        raise RuntimeError('Ban cleanup incomplete: ' + ', '.join(retryable))
 
 
 action_handlers = {

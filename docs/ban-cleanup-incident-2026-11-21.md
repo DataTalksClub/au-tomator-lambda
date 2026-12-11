@@ -74,3 +74,56 @@ Protocol references: Slack documents cursor pagination and thread retrieval in
 [conversations.replies](https://docs.slack.dev/reference/methods/conversations.replies/)
 and user-token `search:read` access in
 [search.messages](https://docs.slack.dev/reference/methods/search.messages/).
+
+## Recurrence on 11 December 2026: contradictory summaries and false archive alerts
+
+Evidence (read-only): one ban reaction on a #general post produced three
+moderator summaries (07:15:03, 07:16:23 and 07:18:41 UTC). Each began
+"Ban cleanup INCOMPLETE — retry required" directly above the template's own
+"Ban cleanup completed" and said "Messages deleted: 1". Two
+`AUDIT_DELETED_MESSAGE_FAILED attempt=0` alerts for the reacted post arrived at
+07:16:02 and 07:18:20. The production moderation store shows exactly one
+archived deletion of that post, made by au-tomator at 07:15:02 with a matching
+receipt. The first run deleted it correctly. The two later runs were the
+bounded Lambda async retries that the first run's exception requested.
+
+Why the retries misreported:
+
+- On retry, the reacted post was already gone, so the audit fetch at the
+  `chat.delete` boundary found nothing. That case raised the generic archive
+  alert, although nothing was left to archive.
+- The fallback absence proof (`conversations.history`, `latest=ts`, `limit=1`)
+  follows `has_more`/`next_cursor`. It therefore read the channel backwards one
+  message per call until it eventually proved absence. The retry then counted
+  the post as newly deleted ("Messages deleted: 1").
+- The summary template hard-coded "completed", and the INCOMPLETE line was
+  prepended above it.
+
+The first-pass discovery error (search or history sweep) remains unresolved.
+The sanctioned AWS path is closed (AWS gate HTTP 403). The only workflow using
+the log-reading role is the receipt replay, which is a write path and was not
+used. A non-mutating replay with the incident metadata, real Slack reads and
+all writes refused found no discovery gap today. That replay used the
+moderator's Dapier bot and user tokens, which are not necessarily the Lambda's
+token. The historical first-pass error is therefore not reproduced.
+
+Fixes:
+
+- Absence is proven by one bounded read (`oldest = latest = ts`, inclusive,
+  never paginated) or by a complete thread read. An unreadable or rate-limited
+  reply is "not proven" and is never treated as absent.
+- A proven-absent message raises `MessageAlreadyAbsent` before audit and
+  delete. It sends no archive alert and is reported as "Already removed before
+  this run", not as deleted. A message that may still exist and cannot be
+  archived still sends `AUDIT_DELETED_MESSAGE_FAILED`, and is not deleted.
+- The status header comes from the result: `completed`, `INCOMPLETE —
+  automatic retry scheduled` (transient delete or discovery failures such as
+  429/5xx/network keep the bounded retry), or `INCOMPLETE — manual check
+  needed` (permission errors that a retry cannot fix). The summary never says
+  completed while discovery failed. It lists the failing method/error codes,
+  without URLs or message text, so the next occurrence names its own cause.
+- A single unreadable channel or thread in the history sweep is recorded as a
+  gap instead of aborting the sweep for every other channel.
+
+Known limit: the full public-history sweep took 84 s (380 history calls) in the
+replay, close to the 120 s Lambda timeout.

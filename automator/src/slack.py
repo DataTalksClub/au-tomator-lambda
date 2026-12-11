@@ -154,35 +154,80 @@ def _conversation_messages(method, params):
     return _conversation_items(method, 'messages', params)
 
 
-def recent_user_messages(user_id, oldest):
-    """Supplement indexed search with public history and recently active threads."""
+def recent_user_messages(user_id, oldest, gaps=None):
+    """Supplement indexed search with public history and recently active threads.
+
+    A failure reading one channel or thread is recorded in ``gaps`` (or raised
+    when no list is given) without abandoning the rest of the sweep.
+    """
     channels = _conversation_items('conversations.list', 'channels', {
         'types': 'public_channel', 'exclude_archived': True, 'limit': 200,
     })
     for channel in channels:
         channel_id = channel['id']
-        history = _conversation_messages('conversations.history', {
-            'channel': channel_id, 'limit': 200,
-        })
+        try:
+            history = _conversation_messages('conversations.history', {
+                'channel': channel_id, 'limit': 200,
+            })
+        except Exception as exc:
+            if gaps is None:
+                raise
+            gaps.append(f'history {channel_id}: {short_reason(exc)}')
+            continue
         for parent in history:
             candidates = [parent]
             # New replies to old roots never reappear in recent history.
             if parent.get('reply_count') and float(parent.get('latest_reply', oldest)) >= oldest:
-                candidates += get_thread_replies(channel_id, parent['ts'])
+                try:
+                    candidates += get_thread_replies(channel_id, parent['ts'])
+                except Exception as exc:
+                    if gaps is None:
+                        raise
+                    gaps.append(f"replies {channel_id} {parent['ts']}: {short_reason(exc)}")
             for message in candidates:
                 if message.get('user') == user_id and float(message['ts']) >= oldest:
                     yield dict(message, channel={'id': channel_id})
 
 
+def short_reason(exc):
+    """Slack method/error or HTTP status only: never URLs, tokens or message text."""
+    response = getattr(exc, 'response', None)
+    if response is not None and getattr(response, 'status_code', None):
+        return f'HTTP {response.status_code}'
+    text = str(exc).split('?', 1)[0].split('http', 1)[0].strip()
+    return (text or type(exc).__name__)[:80]
+
+
+class MessageAlreadyAbsent(Exception):
+    """A successful Slack read proved the message is gone; nothing to archive or delete."""
+
+
+# Access errors that a retry of the same event cannot fix.
+PERMANENT_SLACK_ERRORS = (
+    'channel_not_found', 'not_in_channel', 'missing_scope', 'not_allowed_token_type',
+    'access_denied', 'is_archived', 'cant_delete_message', 'not_authed', 'invalid_auth',
+)
+
+
+def is_permanent_error(reason):
+    return any(code in str(reason) for code in PERMANENT_SLACK_ERRORS)
+
+
 def is_message_absent(channel, ts, thread_ts=None):
-    """Prove absence for idempotent retries; permission/read failures still raise."""
+    """Prove absence for idempotent retries; permission/read failures still raise.
+
+    True only after a successful read that would have returned the message.
+    """
     if thread_ts and thread_ts != ts:
         messages = _conversation_messages('conversations.replies', {'channel': channel, 'ts': thread_ts})
-    else:
-        messages = _conversation_messages('conversations.history', {
-            'channel': channel, 'latest': ts, 'inclusive': True, 'limit': 1,
-        })
-    return find_message_by_ts(messages, ts) is None
+        return find_message_by_ts(messages, ts) is None
+    # Exactly one page bounded to this ts; never paginate through the channel.
+    data = _conversations_get('conversations.history', {
+        'channel': channel, 'oldest': ts, 'latest': ts, 'inclusive': True, 'limit': 1,
+    })
+    if not data.get('ok', True):
+        raise RuntimeError(f"conversations.history: {data.get('error', 'unknown')}")
+    return find_message_by_ts(data.get('messages', []), ts) is None
 
 
 def get_message_content(channel, ts, thread_ts=None):
@@ -276,6 +321,15 @@ def remove_message(channel, ts, thread_ts=None):
         alert_deletion_audit('AUDIT_DELETED_MESSAGE_FAILED', channel, ts)
         raise RuntimeError('Deletion skipped: full message fetch failed') from None
     if not isinstance(message, dict) or message.get('ts') != ts:
+        # A retry or another moderator may already have removed it. That is not
+        # an archive failure; only a message that may still exist is alerted.
+        try:
+            absent = is_message_absent(channel, ts, thread_ts=thread_ts)
+        except Exception:
+            absent = False
+        if absent:
+            logger.info(json.dumps({'tag': 'DELETE_SKIPPED_ALREADY_ABSENT', 'channel': channel, 'ts': ts}))
+            raise MessageAlreadyAbsent(f'{channel} {ts}')
         alert_deletion_audit('AUDIT_DELETED_MESSAGE_FAILED', channel, ts)
         raise RuntimeError('Deletion skipped: full message unavailable for audit')
     context = deletion_context.get() or {}

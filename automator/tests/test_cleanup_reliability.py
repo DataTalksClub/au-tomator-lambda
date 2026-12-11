@@ -100,7 +100,7 @@ class TestCleanupReliability(unittest.TestCase):
             api.get_user_info.return_value = {}
             api.search_user_messages.return_value = []
             api.recent_user_messages.return_value = [{'channel': {'id': 'C2'}, 'ts': '200'}]
-            api.get_thread_replies.side_effect = [RuntimeError('missing_scope'), []]
+            api.get_thread_replies.side_effect = [RuntimeError('ratelimited'), []]
             with pytest.raises(RuntimeError, match='incomplete'):
                 app.handle_ban_user(ban_event()['event'], {})
             api.remove_message.assert_called_once_with('C2', '200')

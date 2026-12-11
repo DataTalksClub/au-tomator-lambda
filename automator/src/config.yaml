@@ -295,7 +295,7 @@ reactions:
 
       > {user_message}
     admin_message: |
-      🚨 Ban cleanup completed
+      🚨 Ban cleanup {status}
 
       *User:* <@{target_user}>
       *User ID:* `{target_user_id}`
@@ -306,6 +306,7 @@ reactions:
 
       *Messages deleted:* {deleted_count}
       *Thread replies deleted:* {thread_deleted_count}
+      *Already removed before this run:* {already_absent_count}
 
       *Next step — deactivate manually:*
       1. Open <{admin_url}|admin members page>
