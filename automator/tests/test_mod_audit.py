@@ -25,6 +25,20 @@ class TestModAudit(unittest.TestCase):
             'timestamp': '2026-10-27T08:00:00Z',
         }
 
+    @patch.object(deletion_audit.requests, 'get')
+    def test_ban_connections_requires_the_exact_target_and_valid_slack_profile_links(self, get):
+        valid = {'status': 'recorded', 'user_id': 'UTARGET001',
+                 'accounts': [{'user_id': 'UINVITER01', 'roles': ['inviter']}]}
+        get.return_value = Mock(status_code=200, json=lambda: valid)
+        self.assertEqual(deletion_audit.ban_connections('C1', '123.456', 'UTARGET001'), valid['accounts'])
+        self.assertEqual(get.call_args.kwargs['params'], {'channel': 'C1', 'ts': '123.456'})
+        self.assertFalse(get.call_args.kwargs['allow_redirects'])
+        self.assertIsNone(deletion_audit.ban_connections('C1', '123.456', 'UOTHER0001'))
+        valid['accounts'][0]['user_id'] = 'unsafe|Slack markup'
+        self.assertIsNone(deletion_audit.ban_connections('C1', '123.456', 'UTARGET001'))
+        get.side_effect = deletion_audit.requests.Timeout()
+        self.assertIsNone(deletion_audit.ban_connections('C1', '123.456', 'UTARGET001'))
+
     def test_configuration_cannot_disable_audit(self):
         for key, value in [('MOD_AUDIT_ENABLED', 'false'), ('MOD_API_URL', ''),
                            ('MOD_API_TOKEN', ''), ('MOD_API_URL', 'http://mod.dtcdev.click'),

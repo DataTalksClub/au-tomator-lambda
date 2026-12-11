@@ -117,6 +117,18 @@ class TestBanStatus(unittest.TestCase):
         self.assertNotIn('INCOMPLETE', summary)
         self.assertIn('*Messages deleted:* 1', summary)
 
+    def test_connected_accounts_share_the_moderator_notice(self):
+        api = self._api()
+        actors = [{'user_id': 'U0INVITER01', 'roles': ['inviter', 'approver']}]
+        with patch.object(app, 'slack', api), patch.object(app, 'FAKE_DELETE', False), \
+                patch.object(app, 'ban_connections', return_value=actors) as lookup:
+            app.run(ban_event())
+        lookup.assert_called_once_with('CGEN', '100.000001', 'US')
+        self.assertIn('Direct inviter / Human approver', self._summary(api))
+        self.assertIn('https://datatalks-club.slack.com/team/U0INVITER01', self._summary(api))
+        api.send_dm_blocks.assert_called_once()
+        self.assertIn('Direct inviter / Human approver', api.send_dm_blocks.call_args.args[2][-1]['text']['text'])
+
     def test_redelivery_after_success_is_counted_as_already_removed(self):
         api = self._api()
         api.get_message_content.return_value = None

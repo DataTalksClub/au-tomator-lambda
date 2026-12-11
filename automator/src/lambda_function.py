@@ -10,6 +10,7 @@ import yaml
 import util
 import groqu
 import slack
+from deletion_audit import ban_connections
 from slack import MessageAlreadyAbsent, is_permanent_error, short_reason
 import cmp_context
 from logs import logger
@@ -709,6 +710,21 @@ def _build_admin_summary_blocks(summary, target_user_id, admin_url):
     return blocks
 
 
+
+def _format_ban_connections(accounts):
+    if accounts is None:
+        return 'Connected accounts could not be checked.'
+    if not accounts:
+        return 'No connected accounts recorded.'
+    labels = {'inviter': 'Direct inviter', 'approver': 'Human approver'}
+    lines = ['*Connected accounts*']
+    for account in accounts:
+        member = account['user_id']
+        roles = ' / '.join(labels[role] for role in labels if role in account['roles'])
+        lines.append(f'{roles}: <https://datatalks-club.slack.com/team/{member}|{member}>')
+    return '\n'.join(lines)
+
+
 def handle_ban_user(event, reaction_config):
     """Delete recent messages from a spammer (no DM to them),
     notify innocent thread participants, and DM the reacting moderator
@@ -899,6 +915,10 @@ def _clean_up_banned_member(channel, ts, moderator, message_details, target_user
                 f"{coverage['search_only_channels']} channels without the bot rely on search._"
             )
         blocks = _build_admin_summary_blocks(summary, target_user_id, admin_url)
+        if not FAKE_DELETE:
+            connections = _format_ban_connections(ban_connections(channel, ts, target_user_id))
+            summary += '\n\n' + connections
+            blocks.append({'type': 'section', 'text': {'type': 'mrkdwn', 'text': connections}})
         slack.send_dm_blocks(moderator, summary, blocks)
         slack.send_dm(moderator, target_user_id)
 
