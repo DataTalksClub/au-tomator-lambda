@@ -202,6 +202,12 @@ class TestRepostPerChannel(unittest.TestCase):
 class TestFaqPerChannel(unittest.TestCase):
     """faq reaction builds a course/docs payload depending on the channel."""
 
+    def setUp(self):
+        mock = patch.object(lambda_function.website_context, 'fetch_state',
+                            return_value={'schema_version': 2})
+        mock.start()
+        self.addCleanup(mock.stop)
+
     @patch('automator_lambda_function.call_faq_assistant')
     @patch('automator_lambda_function.slack')
     def test_faq_payload_scope_per_channel(self, mock_slack, mock_call):
@@ -272,6 +278,12 @@ class TestBanUserRouting(unittest.TestCase):
 
 class TestAppMentionRouting(unittest.TestCase):
     """app_mention events route to the FAQ assistant and answer in-thread."""
+
+    def setUp(self):
+        mock = patch.object(lambda_function.website_context, 'fetch_state',
+                            return_value={'schema_version': 2})
+        mock.start()
+        self.addCleanup(mock.stop)
 
     @patch('automator_lambda_function.call_faq_assistant')
     @patch('automator_lambda_function.slack')

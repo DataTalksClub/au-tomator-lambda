@@ -4,8 +4,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-path = Path(__file__).resolve().parents[1] / 'scripts' / 'prove_cmp_slack.py'
-spec = importlib.util.spec_from_file_location('cmp_proof', path)
+path = Path(__file__).resolve().parents[1] / 'scripts' / 'prove_website_slack.py'
+spec = importlib.util.spec_from_file_location('website_proof', path)
 proof = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proof)
 
@@ -36,14 +36,13 @@ class TestLiveProofSlackTransport(unittest.TestCase):
             proof.slack_call('test-user-token', 'conversations.replies', channel='C123', ts='123.1')
 
     def setUp(self):
-        logs = patch.object(proof, 'assert_no_cmp_failure').start()
+        logs = patch.object(proof, 'assert_no_website_failure').start()
         self.addCleanup(patch.stopall)
         self.no_failure = logs
 
     def run_main(self, client, get, call, replies, sleep=None):
         client.return_value.get_function_configuration.return_value = {'Environment': {'Variables': {
-            'CMP_CONTEXT_ENABLED': '1', 'CMP_BOT_READ_TOKEN': 'cmp',
-            'SLACK_TOKEN': 'bot', 'USER_SLACK_TOKEN': 'user', 'CMP_SLACK_TEAM_ID': 'T123',
+            'SLACK_TOKEN': 'bot', 'USER_SLACK_TOKEN': 'user',
         }}}
         get.return_value.json.return_value = {'projects': []}
         calls = []
@@ -76,7 +75,7 @@ class TestLiveProofSlackTransport(unittest.TestCase):
     @patch.object(proof.boto3, 'client')
     def test_verified_answer_then_reply_and_question_are_deleted(self, client, get, call, sleep):
         calls = self.run_main(client, get, call, [{'ts': '123.2', 'user': 'UBOT', 'text':
-            'Peer review assignments have not been created. https://courses.datatalks.club/ml-zoomcamp-2026/'}])
+            'Peer review assignments have not been created. https://datatalks.club/courses/ml-zoomcamp/2026'}])
         proof.main()
         deletes = [(token, payload['ts']) for token, method, payload in calls if method == 'chat.delete']
         self.assertEqual(deletes, [('bot', '123.2'), ('user', '123.1')])
@@ -100,7 +99,7 @@ class TestLiveProofSlackTransport(unittest.TestCase):
     @patch.object(proof.boto3, 'client')
     def test_bad_answer_fails_and_is_deleted(self, client, get, call, sleep):
         calls = self.run_main(client, get, call, [{'ts': '123.2', 'user': 'UBOT', 'text': 'no idea'}])
-        with self.assertRaisesRegex(RuntimeError, 'lacks factual CMP'):
+        with self.assertRaisesRegex(RuntimeError, 'lacks factual WEBSITE'):
             proof.main()
         deletes = [(token, payload['ts']) for token, method, payload in calls if method == 'chat.delete']
         self.assertEqual(deletes, [('bot', '123.2'), ('user', '123.1')])
@@ -132,22 +131,22 @@ class TestProofCourseProfiles(unittest.TestCase):
     def tearDown(self):
         proof.select_profile('ml')
 
-    def test_genmedia_profile_requires_its_cmp_citation(self):
+    def test_genmedia_profile_requires_its_website_citation(self):
         proof.select_profile('genmedia')
         self.assertEqual(proof.CHANNEL, 'C0CEG1BUDKL')
         good = {'text': 'The Module 1 homework is due 23 Nov. '
-                        'https://courses.datatalks.club/production-ai-agents-generative-media/'}
+                        'https://datatalks.club/courses/production-ai-agents-generative-media/2026'}
         proof.check_answer(good)
-        with self.assertRaisesRegex(RuntimeError, 'lacks factual CMP'):
-            proof.check_answer({'text': 'Homework info: https://courses.datatalks.club/ml-zoomcamp-2026/'})
+        with self.assertRaisesRegex(RuntimeError, 'lacks factual WEBSITE'):
+            proof.check_answer({'text': 'Homework info: https://datatalks.club/courses/ml-zoomcamp/2026'})
 
     @patch.object(proof.boto3, 'client')
-    def test_cmp_failure_log_for_course_fails_proof(self, client):
+    def test_website_failure_log_for_course_fails_proof(self, client):
         course = 'production-ai-agents-generative-media'
         client.return_value.filter_log_events.return_value = {'events': [
-            {'message': f'CMP_CONTEXT_FAILED: course={course} reason=unmapped_course; FAQ fallback used.'}]}
-        with self.assertRaisesRegex(RuntimeError, 'CMP context failed'):
-            proof.assert_no_cmp_failure(0, course)
+            {'message': f'WEBSITE_CONTEXT_FAILED: course={course} reason=unmapped_course; FAQ fallback used.'}]}
+        with self.assertRaisesRegex(RuntimeError, 'WEBSITE context failed'):
+            proof.assert_no_website_failure(0, course)
         client.return_value.filter_log_events.return_value = {'events': [
-            {'message': 'CMP_CONTEXT_FAILED: course=llm-zoomcamp reason=X; FAQ fallback used.'}]}
-        proof.assert_no_cmp_failure(0, course)
+            {'message': 'WEBSITE_CONTEXT_FAILED: course=llm-zoomcamp reason=X; FAQ fallback used.'}]}
+        proof.assert_no_website_failure(0, course)

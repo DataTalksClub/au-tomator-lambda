@@ -1,7 +1,7 @@
 """Opt-in live proof: ask through Slack as a user and inspect the real bot reply.
 
 Runs inside the normal deployment role; secrets remain in process memory.
-Only the labelled test thread and its public CMP answer are printed.
+Only the labelled test thread and its public WEBSITE answer are printed.
 Exits non-zero when no valid bot reply arrives, and always deletes the
 question and the bot's replies afterwards (fails loudly if it cannot).
 """
@@ -15,11 +15,11 @@ import requests
 
 # PROOF_COURSE selects which course channel the labelled question goes to.
 PROFILES = {
-    'ml': {'channel': 'C0288NJ5XSA', 'cohort': 'ml-zoomcamp-2026',
+    'ml': {'channel': 'C0288NJ5XSA', 'cohort': 'ml-zoomcamp/2026',
            'faq_course': 'machine-learning-zoomcamp',
-           'question': 'Have the peer review items for Project 1 been assigned?',
+           'question': 'When is the Midterm Project peer review deadline?',
            'topic': 'peer review'},
-    'genmedia': {'channel': 'C0CEG1BUDKL', 'cohort': 'production-ai-agents-generative-media',
+    'genmedia': {'channel': 'C0CEG1BUDKL', 'cohort': 'production-ai-agents-generative-media/2026',
                  'faq_course': 'production-ai-agents-generative-media',
                  'question': 'When is the Module 1 homework due?',
                  'topic': 'homework'},
@@ -45,7 +45,7 @@ def slack_call(token, method, **payload):
 def ask_as_user(user_token, user_id, bot_id, app_id):
     payload = {
         'channel': CHANNEL, 'as_user': True,
-        'text': f'[CMP integration test] <@{bot_id}> {QUESTION}',
+        'text': f'[WEBSITE integration test] <@{bot_id}> {QUESTION}',
         'unfurl_links': False, 'unfurl_media': False,
     }
     result = slack_call(user_token, 'chat.postMessage', **payload)
@@ -79,14 +79,14 @@ def check_answer(message):
     text = message.get('text', '')
     for block in message.get('blocks', []):
         text += '\n' + (block.get('text') or {}).get('text', '')
-    if (f"courses.datatalks.club/{PROFILE['cohort']}/" not in text
+    if (f"https://datatalks.club/courses/{PROFILE['cohort']}" not in text
             or PROFILE['topic'] not in text.lower().replace('-', ' ')):
-        raise RuntimeError('Bot reply lacks factual CMP citation/peer review answer')
+        raise RuntimeError('Bot reply lacks factual WEBSITE citation/peer review answer')
     if any(phrase in text.lower() for phrase in (
         "can't confirm", 'cannot confirm', "couldn't find a current value",
         "can't verify", 'cannot verify',
     )):
-        raise RuntimeError('Bot returned generic uncertainty despite live CMP state')
+        raise RuntimeError('Bot returned generic uncertainty despite live WEBSITE state')
     if 'assigned_count' in text or 'pending_count' in text:
         raise RuntimeError('Private field leaked into public reply')
     return text
@@ -94,7 +94,7 @@ def check_answer(message):
 
 def wait_for_answer(bot_token, ts, bot_user_id, timeout=150, interval=5):
     # Polling is bounded and does not invoke Lambda directly: this exercises
-    # Slack event delivery, router, automator, CMP, FAQ model and Slack reply.
+    # Slack event delivery, router, automator, WEBSITE, FAQ model and Slack reply.
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         replies = bot_replies(bot_token, ts, bot_user_id)
@@ -118,16 +118,16 @@ def cleanup(bot_token, user_token, ts, bot_user_id):
     print(json.dumps({'cleaned_up': {'question_ts': ts, 'reply_ts': replies}}), flush=True)
 
 
-def assert_no_cmp_failure(since_ms, course):
-    """The answer must have used CMP context: no CMP_CONTEXT_FAILED for this course."""
+def assert_no_website_failure(since_ms, course):
+    """The answer must have used WEBSITE context: no WEBSITE_CONTEXT_FAILED for this course."""
     logs = boto3.client('logs', region_name=os.environ.get('AWS_REGION', 'eu-west-1'))
     events = logs.filter_log_events(
         logGroupName='/aws/lambda/automator-process-reaction', startTime=since_ms,
-        filterPattern='"CMP_CONTEXT_FAILED"')['events']
+        filterPattern='"WEBSITE_CONTEXT_FAILED"')['events']
     failures = [e['message'].strip() for e in events if f'course={course} ' in e['message']]
     if failures:
-        raise RuntimeError(f'CMP context failed during proof: {failures}')
-    print(json.dumps({'cmp_context_failed_events': 0, 'course': course}), flush=True)
+        raise RuntimeError(f'WEBSITE context failed during proof: {failures}')
+    print(json.dumps({'website_context_failed_events': 0, 'course': course}), flush=True)
 
 
 def select_profile(name):
@@ -141,27 +141,10 @@ def main():
     client = boto3.client('lambda', region_name=os.environ.get('AWS_REGION', 'eu-west-1'))
     environment = client.get_function_configuration(
         FunctionName='automator-process-reaction')['Environment']['Variables']
-    if environment.get('CMP_CONTEXT_ENABLED') != '1':
-        raise RuntimeError('CMP integration is not enabled')
-    snapshot = requests.get(
-        f"https://courses.datatalks.club/api/bot/courses/{PROFILE['cohort']}/state/",
-        headers={'Authorization': f'Bearer {environment["CMP_BOT_READ_TOKEN"]}'},
-        timeout=(3, 10), allow_redirects=False,
-    )
-    snapshot.raise_for_status()
-    public = snapshot.json()
-    print(json.dumps({'observed_cmp_projects': [
-        {key: project[key] for key in ('title', 'state', 'peer_review_open',
-                                     'assignments_created', 'peer_review_due_date')}
-        for project in public['projects']
-    ], 'observed_cmp_homeworks': [
-        {key: homework[key] for key in ('title', 'state', 'due_date')}
-        for homework in public.get('homeworks', [])
-    ]}, ensure_ascii=False), flush=True)
     bot_token, user_token = environment['SLACK_TOKEN'], environment['USER_SLACK_TOKEN']
     bot = slack_call(bot_token, 'auth.test')
     user = slack_call(user_token, 'auth.test')
-    if user.get('bot_id') or user['team_id'] != environment['CMP_SLACK_TEAM_ID']:
+    if user.get('bot_id') or user['team_id'] != bot['team_id']:
         raise RuntimeError('Proof requires an authenticated workspace user')
     bot_info = slack_call(bot_token, 'bots.info', bot=bot['bot_id'])
     asked_ms = int(time.time() * 1000) - 5000
@@ -173,7 +156,7 @@ def main():
         text = check_answer(reply)
         print(json.dumps({'answer': text, 'reply_ts': reply['ts']}, ensure_ascii=False), flush=True)
         time.sleep(10)  # let the automator's log lines reach CloudWatch
-        assert_no_cmp_failure(asked_ms, PROFILE['faq_course'])
+        assert_no_website_failure(asked_ms, PROFILE['faq_course'])
         if os.environ.get('PROOF_KEEP_SECONDS'):
             time.sleep(int(os.environ['PROOF_KEEP_SECONDS']))
     finally:

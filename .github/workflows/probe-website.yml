@@ -1,0 +1,24 @@
+name: Verify Automator website context
+on: workflow_dispatch
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: automator
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.12'
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::387546586013:role/automator-lambda-deploy
+          aws-region: eu-west-1
+      - name: Verify live course context without Slack posts
+        run: PYTHONPATH=src uv run --frozen python scripts/probe_website.py

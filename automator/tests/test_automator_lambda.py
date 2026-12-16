@@ -1079,6 +1079,13 @@ class TestBanUser(unittest.TestCase):
 class TestFaqAssistant(unittest.TestCase):
     """Test Cloudflare FAQ assistant integration."""
 
+    def setUp(self):
+        # These transport tests exercise the unmodified FAQ fallback payload.
+        mock = patch.object(lambda_function.website_context, 'enrich',
+                            side_effect=lambda payload, *_: payload)
+        mock.start()
+        self.addCleanup(mock.stop)
+
     def test_build_course_payload_from_known_channel(self):
         event = {
             'type': 'app_mention',
@@ -1803,7 +1810,7 @@ if __name__ == '__main__':
 
 
 class TestAppMentionAuthorship(unittest.TestCase):
-    """Regression for t3289u: CMP proof mentions posted with the app's user token."""
+    """Regression for t3289u: Website proof mentions posted with the app's user token."""
 
     AUTHORIZATIONS = [{'team_id': 'T01', 'user_id': 'UAUTOMATOR', 'is_bot': True}]
 
@@ -1813,7 +1820,7 @@ class TestAppMentionAuthorship(unittest.TestCase):
             'type': 'app_mention', 'user': 'UADMIN', 'ts': '1794501289.216029',
             'bot_id': 'BAUTOMATOR', 'app_id': 'AAUTOMATOR',
             'bot_profile': {'id': 'BAUTOMATOR', 'app_id': 'AAUTOMATOR'},
-            'text': '[CMP integration test] <@UAUTOMATOR> Have the peer review items for Project 1 been assigned?',
+            'text': '[Website integration test] <@UAUTOMATOR> Have the peer review items for Project 1 been assigned?',
             'thread_ts': '1794500363.288659', 'channel': 'C0288NJ5XSA',
         }
         event.update(event_overrides)

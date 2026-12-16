@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       live_proof:
-        description: 'Post a labelled CMP integration test question in a course channel, verify the bot reply and that CMP context did not fail, then delete both'
+        description: 'Post a labelled website integration test question in a course channel, verify the bot reply and that website context did not fail, then delete both'
         type: boolean
         default: false
       proof_course:
@@ -63,13 +63,11 @@ jobs:
     - name: Package Lambda function
       run: bash scripts/package.sh
 
-    - name: Validate audit and CMP configuration
+    - name: Validate audit and website configuration
       env:
         MOD_AUDIT_ENABLED: 'true'
         MOD_API_URL: https://mod.dtcdev.click
         MOD_API_TOKEN: ${{ secrets.MOD_API_TOKEN }}
-        CMP_BOT_READ_TOKEN: ${{ secrets.CMP_BOT_READ_TOKEN }}
-        CMP_SLACK_TEAM_ID: ${{ vars.CMP_SLACK_TEAM_ID }}
       run: |
         umask 077
         audit_env=$(mktemp)
@@ -78,7 +76,7 @@ jobs:
           --function-name "$FUNCTION_NAME" --region "$AWS_REGION" \
           --query 'Environment.Variables' --output json | \
           PYTHONPATH=src uv run python scripts/check_audit_config.py --merge | \
-          uv run python scripts/merge_cmp_config.py > "$audit_env"
+          uv run python scripts/merge_website_config.py > "$audit_env"
         aws lambda update-function-configuration \
           --function-name "$FUNCTION_NAME" --region "$AWS_REGION" \
           --timeout 120 \
@@ -118,4 +116,4 @@ jobs:
       env:
         PROOF_KEEP_SECONDS: ${{ inputs.proof_keep_seconds }}
         PROOF_COURSE: ${{ inputs.proof_course }}
-      run: uv run python scripts/prove_cmp_slack.py
+      run: uv run python scripts/prove_website_slack.py

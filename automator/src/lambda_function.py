@@ -12,7 +12,7 @@ import groqu
 import slack
 from deletion_audit import ban_connections
 from slack import MessageAlreadyAbsent, is_permanent_error, short_reason
-import cmp_context
+import website_context
 from logs import logger
 
 
@@ -143,7 +143,7 @@ def format_faq_assistant_error_message(payload):
     )
 
 
-def post_faq_assistant_answer(channel, thread_ts, payload, student_user=None):
+def post_faq_assistant_answer(channel, thread_ts, payload):
     if not channel or not thread_ts:
         logger.info('FAQ assistant request missing channel or ts')
         return
@@ -159,11 +159,7 @@ def post_faq_assistant_answer(channel, thread_ts, payload, student_user=None):
         f"FAQ assistant request: scope={payload['scope']} "
         f"course={payload.get('course', '')}"
     )
-    payload, student_counts = cmp_context.enrich(payload, config, slack, student_user)
-    cmp_context.send_student_counts(
-        slack, channel, thread_ts, student_user, payload, student_counts,
-        config.get('admins', []),
-    )
+    payload = website_context.enrich(payload, config, slack)
     try:
         answer = call_faq_assistant(payload)
     except requests.RequestException as exc:
@@ -193,7 +189,7 @@ def post_faq_assistant_answer(channel, thread_ts, payload, student_user=None):
 
 
 # Display labels for the FAQ assistant's structured `source` types.
-FAQ_SOURCE_LABELS = {'faq': 'FAQ', 'docs': 'docs', 'course-repo': 'repo', 'cmp': 'CMP'}
+FAQ_SOURCE_LABELS = {'faq': 'FAQ', 'docs': 'docs', 'course-repo': 'repo', 'website': 'DTC website'}
 
 
 def format_faq_sources(sources, found_answer=True):
@@ -304,7 +300,7 @@ def is_ignored_bot_mention(event, api_app_id=None, authorizations=None):
     """Return True when an app_mention was not written by a human.
 
     A workspace user who posts through this app's own user token (for
-    example the CMP live proof) gets this app's ``bot_id`` attached to the
+    example the website live proof) gets this app's ``bot_id`` attached to the
     message even though ``user`` is the human. Those mentions are real
     questions. Mentions authored by this app's bot user, by other apps or
     without a human author are ignored so the bot never answers itself.
@@ -350,10 +346,7 @@ def handle_app_mention(event, team_id=None, api_app_id=None, authorizations=None
     else:
         payload = build_faq_assistant_payload(event)
 
-    student_user = None
-    if team_id and team_id == os.getenv('CMP_SLACK_TEAM_ID'):
-        student_user = event.get('user')
-    post_faq_assistant_answer(channel, thread_ts, payload, student_user=student_user)
+    post_faq_assistant_answer(channel, thread_ts, payload)
 
 
 def handle_faq_assistant_reaction(event, reaction_config):
