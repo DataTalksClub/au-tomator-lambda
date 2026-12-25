@@ -1201,8 +1201,7 @@ class TestFaqAssistant(unittest.TestCase):
 
     @patch('automator_lambda_function.slack')
     @patch('automator_lambda_function.call_faq_assistant')
-    def test_handle_app_mention_screenshot_case_jude_ezeh(self, mock_call, mock_slack):
-        """Reference case: Jude Ezeh pinging @Au-Tomator 🚀 in a thread in #course-ml-zoomcamp."""
+    def test_handle_app_mention_emoji_uses_thread_question(self, mock_call, mock_slack):
         mock_call.return_value = {
             'answer': 'Machine Learning Zoomcamp is a free, hands-on course.'
         }
@@ -1212,20 +1211,23 @@ class TestFaqAssistant(unittest.TestCase):
         event = {
             'type': 'app_mention',
             'channel': 'C0288NJ5XSA',  # course-ml-zoomcamp
-            'user': 'U_JUDE_EZEH',
+            'user': 'U_STUDENT',
             'text': '<@UFAQBOT> 🚀',
             'ts': '1726000000.000200',
             'thread_ts': '1726000000.000100',
         }
 
+        mock_slack.get_thread_replies.return_value = [
+            {'ts': event['thread_ts'], 'user': event['user'], 'text': 'Is the course free?'},
+        ]
         lambda_function.handle_app_mention(event)
 
         mock_call.assert_called_once_with({
-            'question': '🚀',
+            'question': 'Is the course free?',
             'scope': 'course',
             'course': 'machine-learning-zoomcamp',
             'channel': 'C0288NJ5XSA',
-            'user': 'U_JUDE_EZEH',
+            'user': 'U_STUDENT',
         })
         mock_slack.post_message_to_thread.assert_called_once_with(
             'C0288NJ5XSA',
@@ -1435,6 +1437,11 @@ class TestFaqAssistant(unittest.TestCase):
                 'text': '<@U_STUDENT> Also wondering about homework 1.',
             },
             {
+                'ts': '1790000000.000160',
+                'user': 'U_ALEXEY',
+                'text': 'I am following the current cohort.',
+            },
+            {
                 'ts': '1790000000.000180',
                 'bot_id': 'B_BOT_NOTIF',
                 'text': 'Automated notification',
@@ -1464,7 +1471,7 @@ class TestFaqAssistant(unittest.TestCase):
         mock_call.assert_called_once_with({
             'question': (
                 'Should I watch last year playlist or individual module videos?\n\n'
-                'Also wondering about homework 1.'
+                'Earlier learner message: I am following the current cohort.'
             ),
             'scope': 'course',
             'course': 'llm-zoomcamp',
@@ -1560,7 +1567,7 @@ class TestFaqAssistant(unittest.TestCase):
         mock_slack.post_message_to_thread.assert_called_once_with(
             'C06TEGTGM3J',
             '1790000000.000100',
-            'Please include a question.',
+            lambda_function.THREAD_CONTEXT_UNAVAILABLE,
         )
 
     @patch('automator_lambda_function.slack')
@@ -1829,8 +1836,9 @@ class TestAppMentionAuthorship(unittest.TestCase):
             'event': event, 'authorizations': self.AUTHORIZATIONS,
         }
 
+    @patch('automator_lambda_function.slack.get_thread_replies', return_value=[])
     @patch('automator_lambda_function.post_faq_assistant_answer')
-    def test_human_mention_through_own_app_user_token_is_answered(self, post):
+    def test_human_mention_through_own_app_user_token_is_answered(self, post, replies):
         lambda_function.run(self.body())
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], 'C0288NJ5XSA')

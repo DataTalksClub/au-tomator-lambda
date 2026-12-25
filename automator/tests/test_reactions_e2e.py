@@ -10,10 +10,12 @@ This replaces the old ``integration/test.py``, which fired reactions at the live
 Slack API and asserted nothing.
 """
 
+import json
 import os
 import sys
 import importlib.util
 import unittest
+from pathlib import Path
 from unittest.mock import patch, ANY
 
 # Load the automator lambda_function once, reusing the instance registered by
@@ -312,8 +314,8 @@ class TestAppMentionRouting(unittest.TestCase):
         event = {
             'type': 'app_mention',
             'channel': CH_ML,
-            'text': '<@UFAQBOT> 🚀',
-            'user': 'U_JUDE_EZEH',
+            'text': '<@UFAQBOT> Can I still join?',
+            'user': 'U_STUDENT',
             'ts': '1700000000.000200',
             'thread_ts': '1700000000.000100',
         }
@@ -323,8 +325,8 @@ class TestAppMentionRouting(unittest.TestCase):
         payload = mock_call.call_args[0][0]
         self.assertEqual(payload['scope'], 'course')
         self.assertEqual(payload['course'], 'machine-learning-zoomcamp')
-        self.assertEqual(payload['question'], '🚀')
-        self.assertEqual(payload['user'], 'U_JUDE_EZEH')
+        self.assertEqual(payload['question'], 'Can I still join?')
+        self.assertEqual(payload['user'], 'U_STUDENT')
         mock_slack.post_message_to_thread.assert_called_once_with(
             CH_ML,
             '1700000000.000100',
@@ -390,6 +392,82 @@ class TestAppMentionRouting(unittest.TestCase):
             '1700000000.000100',
             'Please include a question.',
         )
+
+
+class TestSlackFaqComplaintThreads(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).with_name('fixtures') / 'slack_faq_threads.json'
+        cls.threads = json.loads(path.read_text())
+
+    def setUp(self):
+        for target in ('slack', 'call_faq_assistant'):
+            patcher = patch.object(lambda_function, target)
+            setattr(self, target, patcher.start())
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(lambda_function.website_context, 'enrich', side_effect=lambda p, *_: p)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.call_faq_assistant.return_value = {'answer': 'Fixture answer.'}
+        self.slack.github_to_slack_markdown.side_effect = lambda text: text
+
+    def send_mention(self, name, index, **overrides):
+        fixture = self.threads[name]
+        messages = fixture['messages']
+        self.slack.get_thread_replies.return_value = messages
+        event = {
+            **messages[index],
+            'type': 'app_mention',
+            'channel': fixture['channel'],
+            'thread_ts': messages[0]['ts'],
+            **overrides,
+        }
+        lambda_function.lambda_handler({
+            'event': event,
+            'authorizations': [{'is_bot': True, 'user_id': 'U01S08W6Z9T'}],
+        }, None)
+
+    def test_midterm_please_respond_uses_root_question(self):
+        self.send_mention('midterm_nudge', 1)
+        self.assertEqual(self.call_faq_assistant.call_args.args[0]['question'],
+                         self.threads['midterm_nudge']['messages'][0]['text'])
+        self.slack.post_message_to_thread.assert_called_once_with(
+            CH_ML, '1793948467.079079', 'Fixture answer.')
+
+    def test_bare_mention_as_root_with_no_question_requests_one(self):
+        self.send_mention('bare_root', 0)
+        self.slack.get_thread_replies.assert_not_called()
+        self.call_faq_assistant.assert_not_called()
+        self.slack.post_message_to_thread.assert_called_once_with(
+            CH_ML, '1798120272.270759', 'Please include a question.')
+
+    def test_bare_mention_as_reply_uses_the_question(self):
+        self.send_mention('midterm_nudge', 1, text='<@U01S08W6Z9T>')
+        self.assertEqual(self.call_faq_assistant.call_args.args[0]['question'],
+                         self.threads['midterm_nudge']['messages'][0]['text'])
+        self.slack.post_message_to_thread.assert_called_once_with(
+            CH_ML, '1793948467.079079', 'Fixture answer.')
+
+    def test_proposal_first_dispute_includes_root_and_previous_answer(self):
+        self.send_mention('proposal_disputes', 2)
+        question = self.call_faq_assistant.call_args.args[0]['question']
+        self.assertEqual(question, (
+            'Where should the students submit the project proposals?\n\n'
+            'Previous FAQ answer: Submit the project proposals on the course platform.\n\n'
+            'Latest learner message: there is no link a5 the platform for the project proposal submission'
+        ))
+
+    def test_proposal_second_dispute_refers_to_course_staff(self):
+        self.send_mention('proposal_disputes', 4)
+        self.call_faq_assistant.assert_not_called()
+        self.slack.post_message_to_thread.assert_called_once_with(
+            'C0CEG1BUDKL', '1796887793.295019',
+            'I may be wrong about this. Please ask the course staff in this channel to confirm.')
+
+    def test_mentions_outside_course_channels_are_ignored(self):
+        self.send_mention('midterm_nudge', 1, channel=CH_OTHER)
+        self.assertEqual(self.slack.mock_calls, [])
+        self.call_faq_assistant.assert_not_called()
 
 
 class TestUnknownReaction(unittest.TestCase):

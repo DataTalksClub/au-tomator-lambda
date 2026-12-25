@@ -231,69 +231,120 @@ def is_bot_message(msg):
     return False
 
 
-def build_question_from_thread_messages(messages, mention_ts=None, thread_ts=None):
-    if not messages:
+COURSE_STAFF_HANDOFF = (
+    "I may be wrong about this. Please ask the course staff in this channel to confirm."
+)
+THREAD_CONTEXT_UNAVAILABLE = (
+    "I couldn't read the thread right now. Please try again or include your full question."
+)
+THREAD_NUDGE = re.compile(
+    r'(?:please\s+)?(?:respond|reply|answer)(?:\s+to\s+me)?(?:\s+please)?'
+    r'|(?:please\s+)?(?:help|help me|any updates?|any ideas?|bump|ping)'
+    r'|thanks?(?:\s+you)?',
+    re.IGNORECASE,
+)
+ANSWER_DISPUTE = re.compile(
+    r"\b(?:there(?: is| are|'s) no|this is (?:wrong|incorrect)|"
+    r"that(?: is|'s) (?:wrong|incorrect)|you(?: are|'re) (?:wrong|incorrect)|"
+    r"your answer is (?:wrong|incorrect)|i disagree|"
+    r"(?:i )?(?:still )?(?:can(?:not|'t)|could(?: not|n't)) (?:find|see|access)|"
+    r"not the (?:right |correct )?(?:link|answer|page|form)|"
+    r"(?:the|that|this) link (?:doesn't|does not) work)\b"
+    r"|^no[,!.]",
+    re.IGNORECASE,
+)
+
+
+def question_text(text):
+    cleaned = clean_app_mention_text(text)
+    plain = cleaned.strip(' .,!?')
+    if not any(char.isalnum() for char in plain) or THREAD_NUDGE.fullmatch(plain):
         return ''
+    return cleaned
 
-    parent = None
-    replies = []
-    for msg in messages:
-        if thread_ts and msg.get('ts') == thread_ts:
-            parent = msg
-        else:
-            replies.append(msg)
 
-    if parent is None and messages:
-        parent = messages[0]
-        replies = messages[1:]
+def truncate_thread_text(text, limit):
+    if len(text) <= limit:
+        return text
+    head = text[:limit - 3]
+    word_boundary = max(head.rfind(' '), head.rfind('\n'))
+    if word_boundary > len(head) // 2:
+        head = head[:word_boundary]
+    return head.rstrip() + '...'
 
-    ordered = [parent] if parent else []
-    ordered.extend(replies)
 
-    parts = []
-    for msg in ordered:
-        if not msg:
-            continue
-        ts = msg.get('ts')
-        if mention_ts and ts == mention_ts:
-            continue
-        if is_bot_message(msg):
-            continue
-        cleaned = clean_app_mention_text(msg.get('text', ''))
-        if cleaned:
-            parts.append(cleaned)
-
-    if not parts:
-        return ''
-
+def format_thread_question(root, history, latest):
+    parts = [part for part in (root, *history, latest) if part]
     question = '\n\n'.join(parts)
-    if len(question) > MAX_THREAD_QUESTION_LENGTH:
-        truncated = question[:MAX_THREAD_QUESTION_LENGTH]
-        last_newline = truncated.rfind('\n')
-        last_space = truncated.rfind(' ')
-        cut = max(last_newline, last_space)
-        if cut > MAX_THREAD_QUESTION_LENGTH // 2:
-            question = truncated[:cut].rstrip() + '...'
-        else:
-            question = truncated.rstrip() + '...'
+    if len(question) <= MAX_THREAD_QUESTION_LENGTH:
+        return question
 
-    return question
+    # Keep the original question and the newest relevant turns when space is tight.
+    remaining = MAX_THREAD_QUESTION_LENGTH
+    if root and (history or latest):
+        root = truncate_thread_text(root, remaining // 2)
+        remaining -= len(root) + 2
+    elif root:
+        return truncate_thread_text(root, remaining)
+
+    recent = []
+    for part in reversed([*history, latest] if latest else history):
+        if remaining <= 3:
+            break
+        recent.append(truncate_thread_text(part, remaining))
+        remaining -= len(recent[-1]) + 2
+    return '\n\n'.join(([root] if root else []) + list(reversed(recent)))
 
 
-def build_question_from_thread(channel, thread_ts, mention_ts=None):
-    try:
-        messages = slack.get_thread_replies(channel, thread_ts, include_parent=True)
-    except Exception as exc:
-        logger.warning(
-            f"Failed to fetch thread replies for {channel} {thread_ts}: {exc}"
-        )
-        return ''
+def build_thread_question(messages, event, api_app_id, authorizations):
+    """Build the FAQ question and check for a second dispute by this learner."""
+    bot_users = {
+        auth['user_id'] for auth in (authorizations or [])
+        if auth.get('is_bot') and auth.get('user_id')
+    }
+    learner = event.get('user')
+    root = ''
+    history = []
+    has_answer = False
+    has_learner_message = False
+    disputes = 0
 
-    return build_question_from_thread_messages(
-        messages,
-        mention_ts=mention_ts,
-        thread_ts=thread_ts,
-    )
+    # Slack returns the parent followed by replies in timestamp order.
+    for message in messages:
+        ts = message.get('ts')
+        if not ts or ts >= event['ts']:
+            continue
+        if message.get('user') in bot_users:
+            answer = clean_app_mention_text(message.get('text'))
+            if answer and answer not in {COURSE_STAFF_HANDOFF, THREAD_CONTEXT_UNAVAILABLE,
+                                         'Please include a question.'}:
+                history.append(f'Previous FAQ answer: {answer}')
+                has_answer = True
+        elif message.get('user') and (
+            not is_bot_message(message)
+            or (message.get('bot_id') and not is_ignored_bot_mention(
+                message, api_app_id, authorizations
+            ))
+        ):
+            text = question_text(message.get('text'))
+            if ts == event['thread_ts']:
+                root = text
+            elif text and learner and message.get('user') == learner:
+                history.append(f'Earlier learner message: {text}')
+                has_learner_message = True
+                if has_answer and ANSWER_DISPUTE.search(text):
+                    disputes += 1
+
+    latest = question_text(event.get('text'))
+    if disputes and has_answer and ANSWER_DISPUTE.search(latest):
+        return '', True
+
+    if latest and (root or history):
+        latest = f'Latest learner message: {latest}'
+    # A previous bot answer alone does not establish a learner question.
+    if not (root or latest or has_learner_message):
+        return '', False
+    return format_thread_question(root, history, latest), False
 
 
 def is_ignored_bot_mention(event, api_app_id=None, authorizations=None):
@@ -330,22 +381,32 @@ def handle_app_mention(event, team_id=None, api_app_id=None, authorizations=None
     if isinstance(channel, dict):
         channel = channel.get('id')
 
+    if not course_for_channel(channel):
+        logger.info('Ignoring app_mention outside configured course channels')
+        return
+
     event_ts = event.get('ts')
     thread_ts = event.get('thread_ts') or event_ts
-    is_in_thread = bool(event.get('thread_ts') and event.get('thread_ts') != event_ts)
+    if not event_ts:
+        logger.info('FAQ assistant mention missing ts')
+        return
 
-    cleaned_mention_text = clean_app_mention_text(event.get('text', ''))
+    question = question_text(event.get('text'))
+    if thread_ts != event_ts:
+        try:
+            messages = slack.get_thread_replies(channel, thread_ts, include_parent=True)
+        except Exception as exc:
+            logger.warning(f"Failed to fetch thread replies for {channel} {thread_ts}: {exc}")
+            if not question or ANSWER_DISPUTE.search(question):
+                slack.post_message_to_thread(channel, thread_ts, THREAD_CONTEXT_UNAVAILABLE)
+                return
+        else:
+            question, handoff = build_thread_question(messages, event, api_app_id, authorizations)
+            if handoff:
+                slack.post_message_to_thread(channel, thread_ts, COURSE_STAFF_HANDOFF)
+                return
 
-    if is_in_thread and not cleaned_mention_text:
-        question = build_question_from_thread(channel, thread_ts, mention_ts=event_ts)
-        payload = build_faq_assistant_payload_for_question(
-            channel,
-            question,
-            user=event.get('user'),
-        )
-    else:
-        payload = build_faq_assistant_payload(event)
-
+    payload = build_faq_assistant_payload_for_question(channel, question, user=event.get('user'))
     post_faq_assistant_answer(channel, thread_ts, payload)
 
 
