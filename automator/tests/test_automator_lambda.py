@@ -1438,7 +1438,7 @@ class TestFaqAssistant(unittest.TestCase):
             },
             {
                 'ts': '1790000000.000160',
-                'user': 'U_ALEXEY',
+                'user': 'U_LEARNER',
                 'text': 'I am following the current cohort.',
             },
             {
@@ -1448,14 +1448,14 @@ class TestFaqAssistant(unittest.TestCase):
             },
             {
                 'ts': '1790000000.000200',
-                'user': 'U_ALEXEY',
+                'user': 'U_LEARNER',
                 'text': '<@UFAQBOT>',
             },
         ]
         event = {
             'type': 'app_mention',
             'channel': 'C06TEGTGM3J',
-            'user': 'U_ALEXEY',
+            'user': 'U_LEARNER',
             'text': '<@UFAQBOT>',
             'ts': '1790000000.000200',
             'thread_ts': '1790000000.000100',
@@ -1476,7 +1476,7 @@ class TestFaqAssistant(unittest.TestCase):
             'scope': 'course',
             'course': 'llm-zoomcamp',
             'channel': 'C06TEGTGM3J',
-            'user': 'U_ALEXEY',
+            'user': 'U_LEARNER',
         })
         mock_slack.post_message_to_thread.assert_called_once_with(
             'C06TEGTGM3J',
@@ -1486,8 +1486,8 @@ class TestFaqAssistant(unittest.TestCase):
 
     @patch('automator_lambda_function.slack')
     @patch('automator_lambda_function.call_faq_assistant')
-    def test_handle_bare_app_mention_in_thread_alexey_case(self, mock_call, mock_slack):
-        """Course AI Dev Tools Zoomcamp scenario: student question is parent, Alexey replies @Au-Tomator."""
+    def test_handle_bare_app_mention_in_thread_by_another_user(self, mock_call, mock_slack):
+        """A bare mention from another user still uses the original question."""
         mock_call.return_value = {'answer': 'Answer to student.'}
         mock_slack.github_to_slack_markdown.return_value = 'Answer to student.'
         mock_slack.get_thread_replies.return_value = [
@@ -1498,14 +1498,14 @@ class TestFaqAssistant(unittest.TestCase):
             },
             {
                 'ts': '1730000000.000200',
-                'user': 'U01AXE0P5M3',
+                'user': 'U000000000E',
                 'text': '<@U098BOT|Au-Tomator>',
             },
         ]
         event = {
             'type': 'app_mention',
             'channel': 'C09HWT76L95',  # course-ai-dev-tools-zoomcamp
-            'user': 'U01AXE0P5M3',
+            'user': 'U000000000E',
             'text': '<@U098BOT|Au-Tomator>',
             'ts': '1730000000.000200',
             'thread_ts': '1730000000.000100',
@@ -1518,7 +1518,7 @@ class TestFaqAssistant(unittest.TestCase):
             'scope': 'course',
             'course': 'ai-dev-tools-zoomcamp',
             'channel': 'C09HWT76L95',
-            'user': 'U01AXE0P5M3',
+            'user': 'U000000000E',
         })
         mock_slack.post_message_to_thread.assert_called_once_with(
             'C09HWT76L95',
@@ -1628,12 +1628,12 @@ class TestFaqAssistant(unittest.TestCase):
         mock_slack.github_to_slack_markdown.return_value = 'Long question answer.'
         mock_slack.get_thread_replies.return_value = [
             {'ts': '1790000000.000100', 'user': 'U_STUDENT', 'text': long_text},
-            {'ts': '1790000000.000200', 'user': 'U_ALEXEY', 'text': '<@UFAQBOT>'},
+            {'ts': '1790000000.000200', 'user': 'U_LEARNER', 'text': '<@UFAQBOT>'},
         ]
         event = {
             'type': 'app_mention',
             'channel': 'C06TEGTGM3J',
-            'user': 'U_ALEXEY',
+            'user': 'U_LEARNER',
             'text': '<@UFAQBOT>',
             'ts': '1790000000.000200',
             'thread_ts': '1790000000.000100',
@@ -1817,18 +1817,17 @@ if __name__ == '__main__':
 
 
 class TestAppMentionAuthorship(unittest.TestCase):
-    """Regression for t3289u: Website proof mentions posted with the app's user token."""
+    """Website proof mentions posted with the app's user token."""
 
     AUTHORIZATIONS = [{'team_id': 'T01', 'user_id': 'UAUTOMATOR', 'is_bot': True}]
 
     def body(self, **event_overrides):
-        # Shape copied from the 2026-11-12 16:34 UTC CloudWatch payload.
         event = {
-            'type': 'app_mention', 'user': 'UADMIN', 'ts': '1794501289.216029',
+            'type': 'app_mention', 'user': 'UADMIN', 'ts': '2000000003.000200',
             'bot_id': 'BAUTOMATOR', 'app_id': 'AAUTOMATOR',
             'bot_profile': {'id': 'BAUTOMATOR', 'app_id': 'AAUTOMATOR'},
             'text': '[Website integration test] <@UAUTOMATOR> Have the peer review items for Project 1 been assigned?',
-            'thread_ts': '1794500363.288659', 'channel': 'C0288NJ5XSA',
+            'thread_ts': '2000000003.000100', 'channel': 'C0288NJ5XSA',
         }
         event.update(event_overrides)
         return {
@@ -1842,7 +1841,7 @@ class TestAppMentionAuthorship(unittest.TestCase):
         lambda_function.run(self.body())
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], 'C0288NJ5XSA')
-        self.assertEqual(post.call_args.args[1], '1794500363.288659')
+        self.assertEqual(post.call_args.args[1], '2000000003.000100')
 
     @patch('automator_lambda_function.post_faq_assistant_answer')
     def test_own_bot_user_mention_is_ignored(self, post):

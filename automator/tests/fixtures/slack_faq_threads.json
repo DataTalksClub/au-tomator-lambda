@@ -1,28 +1,28 @@
 {
-  "midterm_nudge": {
-    "channel": "C0288NJ5XSA",
+  "reply_nudge": {
+    "channel": "C000000000A",
     "messages": [
-      {"ts": "1793948467.079079", "user": "U08AQSEK5PF", "text": "Would the UCI Default of Credit Card Clients dataset be acceptable for the midterm project, or does the Module 6 credit risk restriction apply regardless of the dataset?"},
-      {"ts": "1794061945.139789", "user": "U08AQSEK5PF", "text": "<@U01S08W6Z9T> please respond to me."},
-      {"ts": "1794061951.715129", "user": "U01S08W6Z9T", "bot_id": "B01S9G1UZJQ", "text": "I’m here and responding to you."}
+      {"ts": "2000000000.000100", "user": "U000000000A", "text": "May I use a different dataset for the lab exercise?"},
+      {"ts": "2000000000.000200", "user": "U000000000A", "text": "<@U000000000Z> Reply please!"},
+      {"ts": "2000000000.000300", "user": "U000000000Z", "text": "I received your message."}
     ]
   },
   "bare_root": {
-    "channel": "C0288NJ5XSA",
+    "channel": "C000000000A",
     "messages": [
-      {"ts": "1798120272.270759", "user": "U0C2CFRJ79V", "text": "<@U01S08W6Z9T>"},
-      {"ts": "1798120277.099619", "user": "U01S08W6Z9T", "bot_id": "B01S9G1UZJQ", "text": "Please include a question."}
+      {"ts": "2000000001.000100", "user": "U000000000B", "text": "<@U000000000Z>"},
+      {"ts": "2000000001.000200", "user": "U000000000Z", "text": "Please include a question."}
     ]
   },
-  "proposal_disputes": {
-    "channel": "C0CEG1BUDKL",
+  "draft_disputes": {
+    "channel": "C000000000B",
     "messages": [
-      {"ts": "1796887793.295019", "user": "U04SRUVGLSD", "text": "<@U01S08W6Z9T> Where should the students submit the project proposals?"},
-      {"ts": "1796887801.456989", "user": "U01S08W6Z9T", "bot_id": "B01S9G1UZJQ", "text": "Submit the project proposals on the course platform."},
-      {"ts": "1796887904.445159", "user": "U04SRUVGLSD", "text": "<@U01S08W6Z9T> there is no link a5 the platform for the project proposal submission"},
-      {"ts": "1796887910.188449", "user": "U01S08W6Z9T", "bot_id": "B01S9G1UZJQ", "text": "Yes — the capstone proposal uses the proposal template."},
-      {"ts": "1796888023.257449", "user": "U04SRUVGLSD", "text": "<@U01S08W6Z9T> this is the template link, not the link for submission of the project proposal. Should we submit the project proposal anywhere at all?"},
-      {"ts": "1796889280.658259", "user": "U01AXE0P5M3", "text": "You don't need to submit a proposal."}
+      {"ts": "2000000002.000100", "user": "U000000000C", "text": "<@U000000000Z> How do I turn in the first draft of my report?"},
+      {"ts": "2000000002.000200", "user": "U000000000Z", "text": "Upload the first draft through the class dashboard."},
+      {"ts": "2000000002.000300", "user": "U000000000C", "text": "<@U000000000Z> I can't find an upload button on the dashboard."},
+      {"ts": "2000000002.000400", "user": "U000000000Z", "text": "Open the sample report from the dashboard."},
+      {"ts": "2000000002.000500", "user": "U000000000C", "text": "<@U000000000Z> That's incorrect. The sample only shows the format. Where can I upload my draft?"},
+      {"ts": "2000000002.000600", "user": "U000000000D", "text": "Bring a copy of the draft to the next lab."}
     ]
   }
 }

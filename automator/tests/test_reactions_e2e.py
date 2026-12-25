@@ -346,7 +346,7 @@ class TestAppMentionRouting(unittest.TestCase):
             },
             {
                 'ts': '1700000000.000200',
-                'user': 'U_ALEXEY',
+                'user': 'U_LEARNER',
                 'text': '<@UFAQBOT>',
             },
         ]
@@ -354,7 +354,7 @@ class TestAppMentionRouting(unittest.TestCase):
             'type': 'app_mention',
             'channel': CH_ML,
             'text': '<@UFAQBOT>',
-            'user': 'U_ALEXEY',
+            'user': 'U_LEARNER',
             'ts': '1700000000.000200',
             'thread_ts': '1700000000.000100',
         }
@@ -365,7 +365,7 @@ class TestAppMentionRouting(unittest.TestCase):
         self.assertEqual(payload['scope'], 'course')
         self.assertEqual(payload['course'], 'machine-learning-zoomcamp')
         self.assertEqual(payload['question'], 'What is the homework deadline?')
-        self.assertEqual(payload['user'], 'U_ALEXEY')
+        self.assertEqual(payload['user'], 'U_LEARNER')
         mock_slack.post_message_to_thread.assert_called_once_with(
             CH_ML,
             '1700000000.000100',
@@ -380,7 +380,7 @@ class TestAppMentionRouting(unittest.TestCase):
             'type': 'app_mention',
             'channel': CH_ML,
             'text': '<@UFAQBOT>',
-            'user': 'U_ALEXEY',
+            'user': 'U_LEARNER',
             'ts': '1700000000.000100',
         }
 
@@ -394,13 +394,23 @@ class TestAppMentionRouting(unittest.TestCase):
         )
 
 
-class TestSlackFaqComplaintThreads(unittest.TestCase):
+class TestSlackFaqThreadFixtures(unittest.TestCase):
+    BOT_USER = 'U000000000Z'
+    LAB_CHANNEL = 'C000000000A'
+    REPORT_CHANNEL = 'C000000000B'
+
     @classmethod
     def setUpClass(cls):
         path = Path(__file__).with_name('fixtures') / 'slack_faq_threads.json'
         cls.threads = json.loads(path.read_text())
 
     def setUp(self):
+        channels = patch.dict(lambda_function.config['channels'], {
+            self.LAB_CHANNEL: 'course-ml-zoomcamp',
+            self.REPORT_CHANNEL: 'course-ai-mediagen',
+        }, clear=True)
+        channels.start()
+        self.addCleanup(channels.stop)
         for target in ('slack', 'call_faq_assistant'):
             patcher = patch.object(lambda_function, target)
             setattr(self, target, patcher.start())
@@ -424,48 +434,48 @@ class TestSlackFaqComplaintThreads(unittest.TestCase):
         }
         lambda_function.lambda_handler({
             'event': event,
-            'authorizations': [{'is_bot': True, 'user_id': 'U01S08W6Z9T'}],
+            'authorizations': [{'is_bot': True, 'user_id': self.BOT_USER}],
         }, None)
 
-    def test_midterm_please_respond_uses_root_question(self):
-        self.send_mention('midterm_nudge', 1)
+    def test_reply_nudge_uses_root_question(self):
+        self.send_mention('reply_nudge', 1)
         self.assertEqual(self.call_faq_assistant.call_args.args[0]['question'],
-                         self.threads['midterm_nudge']['messages'][0]['text'])
+                         self.threads['reply_nudge']['messages'][0]['text'])
         self.slack.post_message_to_thread.assert_called_once_with(
-            CH_ML, '1793948467.079079', 'Fixture answer.')
+            self.LAB_CHANNEL, '2000000000.000100', 'Fixture answer.')
 
     def test_bare_mention_as_root_with_no_question_requests_one(self):
         self.send_mention('bare_root', 0)
         self.slack.get_thread_replies.assert_not_called()
         self.call_faq_assistant.assert_not_called()
         self.slack.post_message_to_thread.assert_called_once_with(
-            CH_ML, '1798120272.270759', 'Please include a question.')
+            self.LAB_CHANNEL, '2000000001.000100', 'Please include a question.')
 
     def test_bare_mention_as_reply_uses_the_question(self):
-        self.send_mention('midterm_nudge', 1, text='<@U01S08W6Z9T>')
+        self.send_mention('reply_nudge', 1, text=f'<@{self.BOT_USER}>')
         self.assertEqual(self.call_faq_assistant.call_args.args[0]['question'],
-                         self.threads['midterm_nudge']['messages'][0]['text'])
+                         self.threads['reply_nudge']['messages'][0]['text'])
         self.slack.post_message_to_thread.assert_called_once_with(
-            CH_ML, '1793948467.079079', 'Fixture answer.')
+            self.LAB_CHANNEL, '2000000000.000100', 'Fixture answer.')
 
-    def test_proposal_first_dispute_includes_root_and_previous_answer(self):
-        self.send_mention('proposal_disputes', 2)
+    def test_draft_first_dispute_includes_root_and_previous_answer(self):
+        self.send_mention('draft_disputes', 2)
         question = self.call_faq_assistant.call_args.args[0]['question']
         self.assertEqual(question, (
-            'Where should the students submit the project proposals?\n\n'
-            'Previous FAQ answer: Submit the project proposals on the course platform.\n\n'
-            'Latest learner message: there is no link a5 the platform for the project proposal submission'
+            'How do I turn in the first draft of my report?\n\n'
+            'Previous FAQ answer: Upload the first draft through the class dashboard.\n\n'
+            "Latest learner message: I can't find an upload button on the dashboard."
         ))
 
-    def test_proposal_second_dispute_refers_to_course_staff(self):
-        self.send_mention('proposal_disputes', 4)
+    def test_draft_second_dispute_refers_to_course_staff(self):
+        self.send_mention('draft_disputes', 4)
         self.call_faq_assistant.assert_not_called()
         self.slack.post_message_to_thread.assert_called_once_with(
-            'C0CEG1BUDKL', '1796887793.295019',
+            self.REPORT_CHANNEL, '2000000002.000100',
             'I may be wrong about this. Please ask the course staff in this channel to confirm.')
 
     def test_mentions_outside_course_channels_are_ignored(self):
-        self.send_mention('midterm_nudge', 1, channel=CH_OTHER)
+        self.send_mention('reply_nudge', 1, channel=CH_OTHER)
         self.assertEqual(self.slack.mock_calls, [])
         self.call_faq_assistant.assert_not_called()
 
